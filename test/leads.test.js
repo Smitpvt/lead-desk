@@ -259,3 +259,84 @@ test('digest includes leads just after IST midnight even when server runs in UTC
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
+
+test('simultaneous POST /api/leads with same submission_id creates one lead and one email, while null submission_id creates separate leads', async () => {
+  const t = await startTestServer();
+  try {
+    const payload = { name: 'A', email: 'a@mail.example', message: 'Hi', submission_id: 'sub-123' };
+    const [r1, r2] = await Promise.all([
+      t.request('/api/leads', { method: 'POST', body: payload }),
+      t.request('/api/leads', { method: 'POST', body: payload }),
+    ]);
+    assert.ok([200, 201].includes(r1.status));
+    assert.ok([200, 201].includes(r2.status));
+    assert.equal(r1.body.id, r2.body.id);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+
+    const noSub1 = await t.request('/api/leads', {
+      method: 'POST',
+      body: { name: 'B', email: 'b@mail.example', message: 'Hi' },
+    });
+    const noSub2 = await t.request('/api/leads', {
+      method: 'POST',
+      body: { name: 'C', email: 'c@mail.example', message: 'Hi' },
+    });
+    assert.equal(noSub1.status, 201);
+    assert.equal(noSub2.status, 201);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 3);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 3);
+  } finally {
+    await t.close();
+  }
+});
+
+test('migration 006 merges duplicate leads, keeps oldest, preserves owner and notes, and adds unique index', () => {
+  const db = openDb(':memory:');
+  db.exec('CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+  for (const file of [
+    '001_init.sql',
+    '002_notes.sql',
+    '003_notes_content.sql',
+    '004_backfill_notes_content.sql',
+    '005_notes_lead_id_index.sql',
+  ]) {
+    db.exec(readFileSync(new URL(`../server/migrations/${file}`, import.meta.url), 'utf8'));
+    db.prepare('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)').run(file, new Date().toISOString());
+  }
+
+  addUser(db, { id: 1, role: 'admin', team: 'sales' });
+  addUser(db, { id: 2, role: 'member', team: 'sales' });
+
+  const insertLead = db.prepare(
+    'INSERT INTO leads (name, email, message, owner_id, submission_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const oldestId = Number(insertLead.run('A', 'a@mail.example', 'Hi', null, 'dup-1', '2026-01-01T10:00:00.000Z').lastInsertRowid);
+  const dupId = Number(insertLead.run('A', 'a@mail.example', 'Hi', 2, 'dup-1', '2026-01-01T10:05:00.000Z').lastInsertRowid);
+  insertLead.run('NoSub1', 'n1@mail.example', 'Hi', null, null, '2026-01-01T10:10:00.000Z');
+  insertLead.run('NoSub2', 'n2@mail.example', 'Hi', null, null, '2026-01-01T10:11:00.000Z');
+
+  db.prepare('INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)').run(
+    dupId,
+    1,
+    'Note on dup',
+    'Note on dup',
+  );
+
+  migrate(db);
+
+  const dupRows = db.prepare("SELECT * FROM leads WHERE submission_id = 'dup-1'").all();
+  assert.equal(dupRows.length, 1);
+  assert.equal(dupRows[0].id, oldestId);
+  assert.equal(dupRows[0].owner_id, 2);
+
+  const notes = db.prepare('SELECT lead_id FROM notes').all();
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].lead_id, oldestId);
+
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 3);
+  assert.throws(
+    () => insertLead.run('A', 'a@mail.example', 'Hi', null, 'dup-1', '2026-01-01T10:20:00.000Z'),
+    /UNIQUE constraint failed/,
+  );
+});

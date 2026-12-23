@@ -36,8 +36,8 @@
 **Test:** notes created before content backfill still have text after remaining migrations in test/leads.test.js. It applies migrations 001–003, inserts a note with only body, runs migrate(db), and calls GET /api/leads/:id; before the fix, it failed because notes[0].text was null instead of 'Old follow-up note'.
 
 ## 6. Duplicate leads and thank-you emails
-**Reported problem:**
-**How I found it:**
-**Cause:** (file and line)
-**Fix:** (what changed and why)
-**Test:** (test name, and why it failed before the fix)
+**Reported problem:** Double-tapping Send on slow connections creates duplicate leads and sends duplicate thank-you emails even though submission_id is sent by the form.
+**How I found it:** Checked POST /api/leads in server/app.js and server/migrations/001_init.sql.
+**Cause:** server/app.js lines 41–51 called mailer.send before inserting into leads, and never checked submission_id or enforced uniqueness on it in the database.
+**Fix:** Added server/migrations/006_dedupe_leads_submission_id.sql to keep the oldest lead per submission_id, preserve any assigned owner_id, move notes to the kept lead, delete duplicates, and create a partial unique index WHERE submission_id IS NOT NULL. Updated POST /api/leads in server/app.js to save first using ON CONFLICT(submission_id) WHERE submission_id IS NOT NULL DO NOTHING, return 200 with the existing lead's id on conflict (changes === 0), and only send the thank-you email when a new lead is inserted (changes === 1).
+**Test:** simultaneous POST /api/leads with same submission_id creates one lead and one email, while null submission_id creates separate leads and migration 006 merges duplicate leads, keeps oldest, preserves owner and notes, and adds unique index in test/leads.test.js. Before the fix, simultaneous requests returned two different lead IDs (1 !== 2) and migration 006 did not exist (2 !== 1).
