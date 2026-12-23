@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { openDb, migrate } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { createMailer } from '../server/lib/mailer.js';
@@ -230,4 +231,31 @@ test('GET /api/leads query count does not grow with number of leads and returns 
   } finally {
     await t.close();
   }
+});
+
+test('digest includes leads just after IST midnight even when server runs in UTC', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { openDb, migrate } from './server/db.js';
+    import { createMailer } from './server/lib/mailer.js';
+    import { runDigest } from './server/lib/digest.js';
+
+    const db = openDb(':memory:');
+    migrate(db);
+    const insert = db.prepare('INSERT INTO leads (name, email, message, created_at) VALUES (?, ?, ?, ?)');
+    insert.run('Before Midnight', 'b@mail.example', 'Hi', '2026-01-14T18:29:00.000Z');
+    insert.run('Just After Midnight', 'a@mail.example', 'Hi', '2026-01-14T18:31:00.000Z');
+    insert.run('End Of Day', 'e@mail.example', 'Hi', '2026-01-15T18:29:00.000Z');
+    insert.run('Next Day', 'n@mail.example', 'Hi', '2026-01-15T18:31:00.000Z');
+
+    const res = await runDigest(db, createMailer(db, { delayMs: 1 }), new Date('2026-01-16T03:30:00.000Z'));
+    assert.equal(res.date, '2026-01-15');
+    assert.deepEqual(res.leads.map((l) => l.name), ['Just After Midnight', 'End Of Day']);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: new URL('..', import.meta.url),
+    env: { ...process.env, TZ: 'UTC' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
 });

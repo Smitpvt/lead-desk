@@ -1,11 +1,11 @@
 # Incidents
 
 ## 1. Late-night leads missing from the summary
-**Reported problem:**
-**How I found it:**
-**Cause:** (file and line)
-**Fix:** (what changed and why)
-**Test:** (test name, and why it failed before the fix)
+**Reported problem:** Leads submitted between 00:00 and 05:30 AM IST (late-night UTC) are missing from the daily morning email summary in production.
+**How I found it:** Checked digestWindow in server/lib/digest.js and compared how start and end are parsed when the server timezone is UTC (AWS Lambda) instead of IST.
+**Cause:** server/lib/digest.js line 8 (new Date(${ymd}T00:00:00)) omitted the +05:30 offset, so on a UTC server start resolved to 00:00 UTC (05:30 AM IST) while end on line 9 used +05:30.
+**Fix:** Added +05:30 to start in server/lib/digest.js line 8 (new Date(${ymd}T00:00:00+05:30)) so both window boundaries use IST regardless of the server timezone.
+**Test:** digest includes leads just after IST midnight even when server runs in UTC in test/leads.test.js. It runs runDigest in a subprocess with TZ=UTC; before the fix, it failed because 'Just After Midnight' (00:01 IST) was excluded and only ['End Of Day'] was returned.
 
 ## 2. "Leads today" drops to zero
 **Reported problem:** The "Leads today" counter on the Dashboard randomly drops to 0 or shows different numbers across requests.
