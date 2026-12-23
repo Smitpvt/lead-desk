@@ -15,11 +15,11 @@
 **Test:** leadsToday is shared across two app instances using the same database and leadsToday counts leads using the IST midnight boundary in test/leads.test.js. Before the fix, both failed with { leadsToday: 0 } instead of { leadsToday: 1 }.
 
 ## 3. Slow leads list
-**Reported problem:**
-**How I found it:**
-**Cause:** (file and line)
-**Fix:** (what changed and why)
-**Test:** (test name, and why it failed before the fix)
+**Reported problem:** Loading the Leads page is slow in production because GET /api/leads runs extra queries for every lead (~10 ms network round trip each).
+**How I found it:** Inspected GET /api/leads in server/app.js and the schema in server/migrations/002_notes.sql
+**Cause:** server/app.js lines 68–72 ran an N+1 loop querying users and COUNT(*) FROM notes for each lead individually, and server/migrations/002_notes.sql had no index on notes.lead_id.
+**Fix:** Replaced the loop in server/app.js lines 63–76 with a single LEFT JOIN users and LEFT JOIN notes query using GROUP BY leads.id and COUNT(notes.id) AS notes_count, and added server/migrations/005_notes_lead_id_index.sql (CREATE INDEX IF NOT EXISTS idx_notes_lead_id ON notes (lead_id)).
+**Test:** GET /api/leads query count does not grow with number of leads and returns owner_name and notes_count in test/leads.test.js. Before the fix, it failed with 41 !== 5 (5 queries for 2 leads vs 41 queries for 20 leads).
 
 ## 4. Sales manager sees Accounts leads
 **Reported problem:**A sales manager sees accounts leads on the Leads page, and users can also read or add notes to restricted leads via GET /api/leads/:id and POST /api/leads/:id/notes.

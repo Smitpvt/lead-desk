@@ -178,3 +178,56 @@ test('leadsToday counts leads using the IST midnight boundary', async () => {
     await new Promise((r) => server.close(r));
   }
 });
+
+test('GET /api/leads query count does not grow with number of leads and returns owner_name and notes_count', async () => {
+  const t = await startTestServer();
+  try {
+    addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+    const insertLead = t.db.prepare(
+      'INSERT INTO leads (name, email, message, team, owner_id) VALUES (?, ?, ?, ?, ?)',
+    );
+    const insertNote = t.db.prepare('INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)');
+
+    const id1 = Number(insertLead.run('Lead 1', 'l1@mail.example', 'Hi', 'sales', 1).lastInsertRowid);
+    insertNote.run(id1, 1, 'Note A', 'Note A');
+    insertNote.run(id1, 1, 'Note B', 'Note B');
+    insertLead.run('Lead 2', 'l2@mail.example', 'Hi', 'sales', null);
+
+    let queryCount = 0;
+    const origPrepare = t.db.prepare.bind(t.db);
+    t.db.prepare = (...args) => {
+      queryCount += 1;
+      return origPrepare(...args);
+    };
+
+    queryCount = 0;
+    const res2 = await t.request('/api/leads', { userId: 1 });
+    const countFor2 = queryCount;
+    assert.equal(res2.status, 200);
+    assert.equal(res2.body.length, 2);
+
+    const lead1 = res2.body.find((l) => l.id === id1);
+    const lead2 = res2.body.find((l) => l.id !== id1);
+    assert.equal(lead1.owner_name, 'User 1');
+    assert.equal(lead1.notes_count, 2);
+    assert.equal(lead2.owner_name, null);
+    assert.equal(lead2.notes_count, 0);
+
+    for (let i = 3; i <= 20; i++) {
+      const id = Number(origPrepare('INSERT INTO leads (name, email, message, team, owner_id) VALUES (?, ?, ?, ?, ?)').run(`Lead ${i}`, `l${i}@mail.example`, 'Hi', 'sales', 1).lastInsertRowid);
+      origPrepare('INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)').run(id, 1, 'Note', 'Note');
+    }
+
+    queryCount = 0;
+    const res20 = await t.request('/api/leads', { userId: 1 });
+    const countFor20 = queryCount;
+    assert.equal(res20.status, 200);
+    assert.equal(res20.body.length, 20);
+    assert.equal(countFor20, countFor2);
+
+    const indexes = origPrepare("PRAGMA index_list('notes')").all();
+    assert.ok(indexes.length > 0, 'expected an index on notes');
+  } finally {
+    await t.close();
+  }
+});
