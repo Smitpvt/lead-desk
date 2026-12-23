@@ -1,0 +1,43 @@
+# Incidents
+
+## 1. Late-night leads missing from the summary
+**Reported problem:**
+**How I found it:**
+**Cause:** (file and line)
+**Fix:** (what changed and why)
+**Test:** (test name, and why it failed before the fix)
+
+## 2. "Leads today" drops to zero
+**Reported problem:** The "Leads today" counter on the Dashboard randomly drops to 0 or shows different numbers across requests.
+**How I found it:** Checked leadsToday and GET /api/stats in server/app.js against the Production section of README.md, which explains that Lambda runs multiple copies that freeze and shut down.
+**Cause:** server/app.js lines 13–14, 51–55, and 58–60 stored leadsToday in an in-memory variable per app instance and checked day changes using clock().toDateString() (server local timezone instead of IST).
+**Fix:** Removed the in-memory counter from server/app.js and updated GET /api/stats to query SELECT COUNT(*) AS count FROM leads WHERE created_at >= ? AND created_at <= ? using explicit +05:30 IST day start/end bounds.
+**Test:** leadsToday is shared across two app instances using the same database and leadsToday counts leads using the IST midnight boundary in test/leads.test.js. Before the fix, both failed with { leadsToday: 0 } instead of { leadsToday: 1 }.
+
+## 3. Slow leads list
+**Reported problem:**
+**How I found it:**
+**Cause:** (file and line)
+**Fix:** (what changed and why)
+**Test:** (test name, and why it failed before the fix)
+
+## 4. Sales manager sees Accounts leads
+**Reported problem:**A sales manager sees accounts leads on the Leads page, and users can also read or add notes to restricted leads via GET /api/leads/:id and POST /api/leads/:id/notes.
+**How I found it:**Inspected leadScope in server/lib/access.js and checked all /api/leads routes in server/app.js to see where access rules were applied
+**Cause:** server/lib/access.js line 6 grouped manager with admin (1 = 1), and server/app.js lines 76 (GET /api/leads/:id) and 94 (POST /api/leads/:id/notes) only queried WHERE id = ? without checking leadScope(req.user).
+**Fix:** Updated server/lib/access.js line 7 so manager returns leads.team = ? with [user.team], and applied AND (${scope.where}) with ...scope.params in both GET /api/leads/:id and POST /api/leads/:id/notes in server/app.js so unauthorized requests return 404.
+**Test:**access rules scope leads, detail, and notes for admin, manager, and member in test/leads.test.js. Before the fix, it failed because GET /api/leads for the sales manager returned all 4 leads ([1, 2, 3, 4], including the accounts lead) instead of [1, 2, 3].
+
+## 5. Notes show up empty
+**Reported problem:** Existing notes (and seeded notes) show the author and timestamp on the lead detail page, but the note text is blank.
+**How I found it:** Checked server/migrations/003_notes_content.sql, server/seed.js, and GET /api/leads/:id in server/app.js, and saw GET /api/leads/:id reads notes.content AS text while content was NULL for old and seeded notes.
+**Cause:** server/migrations/003_notes_content.sql line 4 (UPDATE notes SET content = body WHERE content IS NOT NULL;) had a backwards WHERE condition so it updated 0 rows; server/seed.js lines 34 and 53 also only inserted body and left content as NULL.
+**Fix:** Added server/migrations/004_backfill_notes_content.sql (UPDATE notes SET content = body WHERE content IS NULL;) to backfill missed rows without editing migration 003, and updated server/seed.js lines 34 and 52–54 to insert both body and content.
+**Test:** notes created before content backfill still have text after remaining migrations in test/leads.test.js. It applies migrations 001–003, inserts a note with only body, runs migrate(db), and calls GET /api/leads/:id; before the fix, it failed because notes[0].text was null instead of 'Old follow-up note'.
+
+## 6. Duplicate leads and thank-you emails
+**Reported problem:**
+**How I found it:**
+**Cause:** (file and line)
+**Fix:** (what changed and why)
+**Test:** (test name, and why it failed before the fix)
